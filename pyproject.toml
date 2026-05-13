@@ -1,13 +1,22 @@
 [project]
 name = "eggnet"
 version = "0.1.0"
-description = "Add your description here"
+description = "EEG classification with deep learning"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.10"
 dependencies = [
+    "onnx>=1.21.0",
+    "onnxscript>=0.7.0",
+    "pylsl>=1.18.1",
     "torch>=2.11.0",
     "torchvision>=0.26.0",
 ]
+
+[project.scripts]
+eggnet = "eggnet.cli:main"
+
+[tool.setuptools]
+packages = ["eggnet"]
 
 [dependency-groups]
 dev = [

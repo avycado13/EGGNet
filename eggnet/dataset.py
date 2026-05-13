@@ -1,4 +1,5 @@
 import csv
+from collections import Counter
 from pathlib import Path
 
 import torch
@@ -50,7 +51,7 @@ class EEGDataset(Dataset):
         stride: int | None = None,
     ):
         self.window_size = window_size
-        self.stride = stride or window_size
+        self.stride = stride or (window_size + int(window_size // 2))
         self.epochs: list[torch.Tensor] = []
         self.labels: list[int] = []
 
@@ -80,9 +81,24 @@ class EEGDataset(Dataset):
             f"Loaded {len(self.epochs)} epochs from {len(csv_files)} file(s) "
             f"(window={window_size}, stride={self.stride})"
         )
+        dist = Counter(self.labels)
+
+        print(f"Class distribution: {dict(dist)}")
 
     def __len__(self) -> int:
         return len(self.epochs)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, int]:
-        return self.epochs[idx], self.labels[idx]
+    def __getitem__(self, index: int):
+        x = self.epochs[index]
+        y = self.labels[index]
+
+        # normalize each channel
+        x = (x - x.mean(dim=0)) / (x.std(dim=0) + 1e-6)
+        
+        # Data augmentation: random jitter & scaling
+        if torch.rand(1).item() < 0.5:
+            x = x + torch.randn_like(x) * 0.05  # small noise
+        if torch.rand(1).item() < 0.5:
+            x = x * (0.9 + 0.2 * torch.rand(1).item())  # scale 0.9-1.1
+
+        return x, y

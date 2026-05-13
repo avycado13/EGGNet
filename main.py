@@ -1,38 +1,33 @@
+"""Train EEGNet model on EEG data."""
+
+import sys
 import torch
-import torch.nn as nn
 from torch.utils.data import DataLoader, random_split
 
-from dataset import EEGDataset
-
-DATA_DIR = "."
-BATCH_SIZE = 32
-EPOCHS = 20
-LR = 1e-3
-WINDOW_SIZE = 500
-TRAIN_SPLIT = 0.8
-
-
-class EEGNet(nn.Module):
-    def __init__(self, n_channels=7, n_classes=4):
-        super().__init__()
-        self.conv1 = nn.Conv1d(
-            in_channels=n_channels,
-            out_channels=32,
-            kernel_size=64,
-            padding=32,
-        )
-        self.pool = nn.AdaptiveAvgPool1d(1)
-        self.fc = nn.Linear(32, n_classes)
-
-    def forward(self, x):
-        # x: (batch, time, channels)
-        x = x.permute(0, 2, 1)
-        x = torch.relu(self.conv1(x))
-        x = self.pool(x).squeeze(-1)
-        return self.fc(x)
+from eggnet import EEGNet
+from eggnet.config import (
+    BATCH_SIZE,
+    EPOCHS,
+    EARLY_STOPPING_PATIENCE,
+    LR_SCHEDULER_PATIENCE,
+    LR_SCHEDULER_FACTOR,
+    BEST_MODEL_PATH,
+    FINAL_MODEL_PATH,
+    TRAIN_SPLIT,
+    WINDOW_SIZE,
+)
+from eggnet.trainer import Trainer
+from eggnet.dataset import EEGDataset
 
 
 def main():
+    if len(sys.argv) < 2:
+        print("Usage: python main.py <data_dir>")
+        sys.exit(1)
+
+    data_dir = sys.argv[1]
+
+    # Device setup
     device = (
         torch.accelerator.current_accelerator().type
         if torch.accelerator.is_available()
@@ -40,8 +35,10 @@ def main():
     )
     print(f"Using {device} device")
 
-    dataset = EEGDataset(DATA_DIR, window_size=WINDOW_SIZE)
+    # Load dataset
+    dataset = EEGDataset(data_dir, window_size=WINDOW_SIZE)
 
+    # Split into train/val
     n_train = int(len(dataset) * TRAIN_SPLIT)
     n_val = len(dataset) - n_train
     train_set, val_set = random_split(dataset, [n_train, n_val])
@@ -49,48 +46,49 @@ def main():
     train_loader = DataLoader(train_set, batch_size=BATCH_SIZE, shuffle=True)
     val_loader = DataLoader(val_set, batch_size=BATCH_SIZE)
 
-    model = EEGNet().to(device)
-    criterion = nn.CrossEntropyLoss()
-    optimizer = torch.optim.Adam(model.parameters(), lr=LR)
+    # Initialize model and trainer
+    model = EEGNet()
+    trainer = Trainer(model, device)
 
+    # Learning rate scheduler
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        trainer.optimizer,
+        patience=LR_SCHEDULER_PATIENCE,
+        factor=LR_SCHEDULER_FACTOR,
+    )
+
+    best_val_acc = 0.0
+    patience_counter = 0
+
+    # Training loop
     for epoch in range(1, EPOCHS + 1):
-        # Train
-        model.train()
-        train_loss, train_correct, train_total = 0.0, 0, 0
-        for x, y in train_loader:
-            x, y = x.to(device), y.to(device)
-            pred = model(x)
-            loss = criterion(pred, y)
+        train_loss, train_acc = trainer.train_epoch(train_loader)
+        val_loss, val_acc = trainer.validate(val_loader)
 
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
+        scheduler.step(val_loss)
 
-            train_loss += loss.item() * x.size(0)
-            train_correct += (pred.argmax(1) == y).sum().item()
-            train_total += x.size(0)
-
-        # Validate
-        model.eval()
-        val_loss, val_correct, val_total = 0.0, 0, 0
-        with torch.no_grad():
-            for x, y in val_loader:
-                x, y = x.to(device), y.to(device)
-                pred = model(x)
-                loss = criterion(pred, y)
-
-                val_loss += loss.item() * x.size(0)
-                val_correct += (pred.argmax(1) == y).sum().item()
-                val_total += x.size(0)
+        # Checkpoint best model
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            trainer.save_checkpoint(BEST_MODEL_PATH)
+            patience_counter = 0
+        else:
+            patience_counter += 1
 
         print(
             f"Epoch {epoch:>2}/{EPOCHS} | "
-            f"Train Loss: {train_loss / train_total:.4f} Acc: {train_correct / train_total:.2%} | "
-            f"Val Loss: {val_loss / val_total:.4f} Acc: {val_correct / val_total:.2%}"
+            f"Train Loss: {train_loss:.4f} Acc: {train_acc:.2%} | "
+            f"Val Loss: {val_loss:.4f} Acc: {val_acc:.2%} | "
+            f"LR: {trainer.get_learning_rate():.2e}"
         )
 
-    torch.save(model.state_dict(), "eegnet.pth")
-    print("Model saved to eegnet.pth")
+        if patience_counter >= EARLY_STOPPING_PATIENCE:
+            print(f"Early stopping at epoch {epoch}")
+            break
+
+    # Save final model
+    trainer.save_checkpoint(FINAL_MODEL_PATH)
+    print(f"Model saved to {FINAL_MODEL_PATH}")
 
 
 if __name__ == "__main__":
